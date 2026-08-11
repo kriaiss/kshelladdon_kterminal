@@ -1,0 +1,11 @@
+{
+  "name": "kshelladdon kterminal",
+  "author": "kriaiss",
+  "version": "1.0.0",
+  "description": "pty-based terminal emulator tab for kshell",
+  "dependencies": [
+    "pyobjc-framework-cocoa",
+    "pyqt6",
+    "pyte"
+  ]
+}
