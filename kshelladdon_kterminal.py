@@ -40,6 +40,19 @@ class TerminalTab(QWidget):
         self.stream = pyte.Stream(self.screen)
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
         
+        self.pid = None
+        self.master_fd = None
+        self.notifier = None
+            
+        self.render_timer = QTimer(self)
+        self.render_timer.setSingleShot(True)
+        self.render_timer.timeout.connect(self.update_display)
+            
+        self.display.keyPressEvent = self.handle_keys
+
+    def ensure_pty(self):
+        if self.pid is not None:
+            return
         self.pid, self.master_fd = pty.fork()
         if self.pid == 0:
             os.environ["TERM"] = "xterm-256color"
@@ -53,12 +66,11 @@ class TerminalTab(QWidget):
             
             self.notifier = QSocketNotifier(self.master_fd, QSocketNotifier.Type.Read)
             self.notifier.activated.connect(self.read_from_pty)
-            
-        self.render_timer = QTimer(self)
-        self.render_timer.setSingleShot(True)
-        self.render_timer.timeout.connect(self.update_display)
-            
-        self.display.keyPressEvent = self.handle_keys
+
+    def showEvent(self, event):
+        self.ensure_pty()
+        super().showEvent(event)
+        QTimer.singleShot(0, self.display.setFocus)
 
     def read_from_pty(self):
         try:
@@ -141,7 +153,8 @@ class TerminalTab(QWidget):
         return html
 
     def update_display(self):
-        is_dark = NSUserDefaults.standardUserDefaults().stringForKey_("AppleInterfaceStyle") == "Dark"
+        defaults = NSUserDefaults.standardUserDefaults()
+        is_dark = defaults.stringForKey_("AppleInterfaceStyle") == "Dark" if defaults else True
         
         history_lines = []
         for line in self.screen.history.top:
@@ -207,29 +220,72 @@ class TerminalTab(QWidget):
                     pass
 
     def show_context_menu(self, pos):
-        menu = QMenu(self)
-        
-        copy_action = QAction("Copy", self)
+        menu = QMenu()
+        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        defaults = NSUserDefaults.standardUserDefaults()
+        is_dark = defaults.stringForKey_("AppleInterfaceStyle") == "Dark" if defaults else True
+        text = "#ffffff" if is_dark else "#000000"
+        sub_text = "rgba(255, 255, 255, 120)" if is_dark else "rgba(0, 0, 0, 120)"
+        border = "rgba(255, 255, 255, 30)" if is_dark else "rgba(0, 0, 0, 30)"
+        item_hover = "rgba(255, 255, 255, 20)" if is_dark else "rgba(0, 0, 0, 10)"
+
+        menu.setStyleSheet(f"""
+        QMenu {{
+            background-color: transparent;
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 5px;
+            font-family: 'Menlo';
+        }}
+        QMenu::item {{
+            padding: 6px 25px 6px 20px;
+            background-color: transparent;
+            color: {text};
+            border-radius: 4px;
+            font-family: 'Menlo';
+        }}
+        QMenu::item:selected {{
+            background-color: {item_hover};
+        }}
+        QMenu::item:disabled {{
+            color: {sub_text};
+        }}
+        QMenu::separator {{
+            height: 1px;
+            background: {border};
+            margin: 4px 10px;
+        }}
+        """)
+
+        copy_action = QAction("copy", self)
         copy_action.setShortcut("Cmd+C")
         if not self.display.textCursor().hasSelection():
             copy_action.setEnabled(False)
-            
-        paste_action = QAction("Paste", self)
+
+        paste_action = QAction("paste", self)
         paste_action.setShortcut("Cmd+V")
         if not QApplication.clipboard().text():
             paste_action.setEnabled(False)
-            
+
         menu.addAction(copy_action)
         menu.addAction(paste_action)
-            
+
         action = menu.exec(self.display.mapToGlobal(pos))
         if action == copy_action:
             text = self.display.textCursor().selectedText().replace('\u2029', '\n')
             QApplication.clipboard().setText(text)
         elif action == paste_action:
-            os.write(self.master_fd, QApplication.clipboard().text().encode('utf-8'))
+            self.ensure_pty()
+            if self.master_fd:
+                os.write(self.master_fd, QApplication.clipboard().text().encode('utf-8'))
 
     def handle_keys(self, event):
+        self.ensure_pty()
+        if not self.master_fd:
+            return
         key, mod = event.key(), event.modifiers()
         
         if mod & Qt.KeyboardModifier.ControlModifier:
@@ -269,15 +325,19 @@ class TerminalTab(QWidget):
 
     def cleanup(self):
         try:
-            if hasattr(self, 'notifier'):
-                self.notifier.setEnabled(False)
-                self.notifier.deleteLater()
-            if self.master_fd:
+            notifier = getattr(self, 'notifier', None)
+            if notifier is not None:
+                notifier.setEnabled(False)
+                notifier.deleteLater()
+                self.notifier = None
+            if getattr(self, 'master_fd', None) is not None:
                 os.close(self.master_fd)
-            if self.pid:
+                self.master_fd = None
+            if getattr(self, 'pid', None):
                 os.kill(self.pid, signal.SIGKILL)
                 os.waitpid(self.pid, os.WNOHANG)
-        except: 
+                self.pid = None
+        except Exception:
             pass
 
 class Plugin:
@@ -285,15 +345,18 @@ class Plugin:
         self.ktools = ktools
         self.name = "kshelladdon_terminal"
         self.widget = None
+        self._unloaded = False
         QTimer.singleShot(200, self.register)
 
     def get_actions(self):
         return []
         
     def update_theme(self):
-        pass
+        if self.widget and hasattr(self.widget, "update_display"):
+            self.widget.update_display()
 
     def unload(self):
+        self._unloaded = True
         if self.widget:
             try:
                 self.widget.cleanup()
@@ -311,7 +374,12 @@ class Plugin:
             self.widget = None
 
     def register(self):
+        if getattr(self, "_unloaded", False):
+            return
         kshell_plugin = self.ktools.plugins.get("kshell")
         if kshell_plugin and hasattr(kshell_plugin, "shell") and kshell_plugin.shell:
-            self.widget = TerminalTab(kshell_plugin.shell)
-            kshell_plugin.shell.register_tab("terminal", "terminal", self.widget)
+            if not self.widget:
+                self.widget = TerminalTab(kshell_plugin.shell)
+                kshell_plugin.shell.register_tab("terminal", "terminal", self.widget)
+        else:
+            QTimer.singleShot(200, self.register)

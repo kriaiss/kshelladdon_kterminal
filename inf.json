@@ -1,11 +1,17 @@
 {
   "name": "kshelladdon kterminal",
   "author": "kriaiss",
-  "version": "1.0.0",
-  "description": "pty-based terminal emulator tab for kshell",
+  "version": "1.0.1",
+  "ktools_version": "2.0.0",
+  "description": "interactive zsh terminal tab for kshell",
+  "readme": "interactive macos `zsh` terminal tab built into `kshell` for quick shell commands.\n\n**highlights:**\n- **interactive shell**: opens a full-color `zsh` session with command output scrollback history\n- **selection & shortcuts**: supports text selection, `cmd+c` / `cmd+v`, `ctrl` key combinations, and right-click copy/paste\n\n**requires:** `kshell` · **dependencies:** `pyte`",
+  "preview": "kterminal_dark.png",
+  "screenshots": [
+    "kterminal_dark.png",
+    "kterminal_light.png"
+  ],
   "dependencies": [
-    "pyobjc-framework-cocoa",
-    "pyqt6",
     "pyte"
-  ]
+  ],
+  "preserve": []
 }
